@@ -191,7 +191,198 @@ Think of a branch node like a **16-way intersection**:
 - That digit tells you which road to take (which child to follow)
 - You can't have 17 roads because there are only 16 possible hex digits!
 
-### 7. Why Keys are Converted to Nibbles (Half-Bytes)?
+### 7. Extension Node vs Branch Node: Key Differences
+
+Understanding the difference between Extension and Branch nodes is crucial for grasping how MPTs achieve compression and efficiency.
+
+#### Extension Node
+
+**Purpose:** Compress shared path prefixes to save space and reduce tree depth.
+
+**Structure:**
+- Stores a **path prefix** (sequence of nibbles)
+- Has **exactly one child** (points to the next node)
+- Does NOT store values
+- Acts as a "shortcut" through the trie
+
+**When Used:**
+- When multiple keys share a common prefix
+- To avoid creating multiple branch nodes for sequential matching nibbles
+
+**Example:**
+```
+Extension Node
+├── Path: [6, 4, 6, 6]  ← Shared prefix (4 nibbles)
+└── Next: → Branch Node  ← Only one child
+```
+
+#### Branch Node
+
+**Purpose:** Route traversal based on the next nibble value (0-15).
+
+**Structure:**
+- Has **16 children** (one for each possible nibble value)
+- Can optionally store a **value** (if the path ends here)
+- Acts as a "decision point" or "routing table"
+
+**When Used:**
+- When paths diverge (keys differ at a specific position)
+- When a value is stored at an intermediate position
+- As the target of an Extension node
+
+**Example:**
+```
+Branch Node
+├── Children[0] → nil
+├── Children[1] → nil
+├── ...
+├── Children[6] → Leaf Node  ← Path continues with nibble=6
+├── Children[7] → Extension Node  ← Path continues with nibble=7
+├── ...
+├── Children[15] → nil
+└── Value: nil (or optional value)
+```
+
+#### Side-by-Side Comparison
+
+| Aspect | Extension Node | Branch Node |
+|-------|---------------|-------------|
+| **Children** | Exactly 1 child | Up to 16 children |
+| **Stores** | Path prefix (nibbles) | 16 child pointers + optional value |
+| **Purpose** | Compress shared prefixes | Route based on next nibble |
+| **Path Matching** | Consumes multiple nibbles at once | Consumes exactly 1 nibble |
+| **Value Storage** | ❌ Cannot store values | ✅ Can store values |
+| **When Created** | When keys share a prefix | When paths diverge or value needed |
+
+#### Visual Example: How They Work Together
+
+Let's see how Extension and Branch nodes work together with real keys:
+
+**Keys to store:**
+- `"dog"` → nibbles: `[6,4,6,6,7,1]`
+- `"dot"` → nibbles: `[6,4,6,6,7,4]`
+- `"dome"` → nibbles: `[6,4,6,6,6,5]`
+
+**Trie Structure:**
+```
+Root
+└── Extension(path=[6,4,6,6])  ← Extension: compresses shared prefix "do"
+     └── Branch                 ← Branch: paths diverge here
+          ├── [6] → Leaf([5], "building")     ← "dome" (nibble=6)
+          └── [7] → Branch                    ← "dog" and "dot" (nibble=7)
+               ├── [1] → Leaf([], "woof")    ← "dog" (nibble=1)
+               └── [4] → Leaf([], "word")     ← "dot" (nibble=4)
+```
+
+**Explanation:**
+1. **Extension node** stores the shared prefix `[6,4,6,6]` (representing "do")
+   - All three keys share this prefix
+   - Instead of creating 4 branch nodes (one per nibble), we use 1 extension node
+
+2. **Branch node** routes based on the 5th nibble:
+   - Nibble `6` → leads to "dome"
+   - Nibble `7` → leads to another branch for "dog" and "dot"
+
+3. **Second Branch node** routes based on the 6th nibble:
+   - Nibble `1` → "dog"
+   - Nibble `4` → "dot"
+
+#### Why Use Extension Nodes?
+
+**Without Extension Nodes (inefficient):**
+```
+Root
+└── Branch
+     └── [6] → Branch
+          └── [4] → Branch
+               └── [6] → Branch
+                    └── [6] → Branch  ← 4 branch nodes for shared prefix!
+                         ├── [6] → Leaf("dome")
+                         └── [7] → Branch
+                              ├── [1] → Leaf("dog")
+                              └── [4] → Leaf("dot")
+```
+
+**With Extension Nodes (efficient):**
+```
+Root
+└── Extension([6,4,6,6])  ← 1 extension node instead of 4 branch nodes!
+     └── Branch
+          ├── [6] → Leaf("dome")
+          └── [7] → Branch
+               ├── [1] → Leaf("dog")
+               └── [4] → Leaf("dot")
+```
+
+**Benefits:**
+- ✅ **Less memory**: 1 extension node vs 4 branch nodes
+- ✅ **Faster traversal**: Fewer nodes to visit
+- ✅ **Better compression**: Shared prefixes stored once
+
+#### When to Use Each?
+
+**Use Extension Node when:**
+- Multiple keys share a common prefix of 2+ nibbles
+- You want to compress the trie structure
+- The path continues in a single direction
+
+**Use Branch Node when:**
+- Paths diverge (keys differ at a specific nibble position)
+- You need to route to multiple children
+- You want to store a value at an intermediate position
+- An Extension node's path has been fully consumed
+
+#### Real-World Analogy
+
+**Extension Node** = A **highway** that takes you through multiple cities without stopping:
+- You travel through the shared prefix quickly
+- No decisions needed until you reach the end
+- Efficient for long shared paths
+
+**Branch Node** = A **roundabout** or **intersection**:
+- You must choose which direction to go
+- Based on the next hex digit (0-F)
+- Can have multiple exits (up to 16)
+
+#### Code Example
+
+```go
+// Extension Node Structure
+type Extension struct {
+    Path []byte  // Shared prefix: [6,4,6,6]
+    Next Node    // Only ONE child
+}
+
+// Branch Node Structure  
+type Branch struct {
+    Children [16]Node  // Up to 16 children
+    Value    []byte    // Optional value
+}
+```
+
+**Traversal Example:**
+```go
+// At Extension Node
+if hasPrefix(keyNibbles, extension.Path) {
+    // Consume the entire extension path
+    remainingPath = keyNibbles[len(extension.Path):]
+    // Continue to the single child
+    return traverse(extension.Next, remainingPath)
+}
+
+// At Branch Node
+if len(keyNibbles) == 0 {
+    // Path exhausted, return branch value
+    return branch.Value
+}
+// Use first nibble as index
+nextNibble := keyNibbles[0]
+remainingPath = keyNibbles[1:]
+// Route to appropriate child
+return traverse(branch.Children[nextNibble], remainingPath)
+```
+
+### 8. Why Keys are Converted to Nibbles (Half-Bytes)?
 
 Keys are converted to nibbles for several important reasons:
 
@@ -230,7 +421,7 @@ If we used bytes, these would be completely different paths with no compression.
 #### Reason 3: Hexadecimal Compatibility
 Ethereum addresses and keys are often represented in hexadecimal. Using nibbles directly aligns with hex representation, making the trie structure more intuitive and easier to debug.
 
-### 8. How Nibbles Allow Efficient Hex-Based Traversal
+### 9. How Nibbles Allow Efficient Hex-Based Traversal
 
 Nibbles enable efficient hex-based traversal because:
 
@@ -275,7 +466,7 @@ for i := 0; i < min(len(path1), len(path2)); i++ {
 
 This allows efficient prefix matching and compression.
 
-### 9. Remaining Path (Nibbles)
+### 10. Remaining Path (Nibbles)
 
 The **remaining path** is the portion of the path that hasn't been consumed yet during traversal. As you move through the trie, you consume nibbles from the path, and what's left is the remaining path.
 
@@ -309,7 +500,7 @@ Extension(path=[6,4])           ← Consumed: [6,4], Remaining: [6,6,7,1]
             └── Leaf(path=[7,1], value="woof")  ← Final remaining path
 ```
 
-### 10. Hash Tree (Merkle Tree)
+### 11. Hash Tree (Merkle Tree)
 
 A **hash tree** (also called a **Merkle tree**) is a tree structure where each node contains a cryptographic hash of its children. This creates a chain of cryptographic proofs.
 
@@ -353,14 +544,16 @@ In Ethereum, the entire state of millions of accounts can be represented by a si
 | **Path Prefix** | Prefix stored in Extension nodes | Extension stores `[6,4,6,6]` | Extension nodes |
 | **Shared Prefix** | Common beginning of multiple paths | `[6,4,6,6]` shared by "dog" and "dot" | Compression |
 | **Nibble** | Half-byte (4 bits), value 0-15 | `6` or `15` (0xF) | All key encoding |
-| **Branch Node** | Node with 16 children (one per nibble value) | `branch.Children[6]` for nibble=6 | Routing traversal |
+| **Extension Node** | Compresses shared prefix, has 1 child | `Extension(path=[6,4], next=Branch)` | Prefix compression |
+| **Branch Node** | Routes traversal, has up to 16 children | `branch.Children[6]` for nibble=6 | Routing traversal |
 | **Remaining Path** | Unconsumed portion during traversal | After `[6,4]`, remaining is `[6,6,7,1]` | Leaf nodes |
 | **Hash Tree** | Tree where nodes hash their children | Root hash = hash(all data) | Merkle verification |
 
 **Key Insight:** 
 - **Nibbles** (16 possible values) → **Branch nodes** have exactly **16 children** (one per nibble)
+- **Extension nodes** compress **shared prefixes** → store once, use many times
+- **Branch nodes** route based on **next nibble** → decision points in the trie
 - **Nibbles** enable **hex-based traversal** → **paths** are sequences of nibbles
-- **Shared prefixes** allow **compression** → stored once in **Extension nodes**
 - **Remaining paths** are stored in **Leaf nodes** → no redundant storage
 - **Hash trees** provide **cryptographic integrity** → root hash represents entire state
 
